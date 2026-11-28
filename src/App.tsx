@@ -174,7 +174,7 @@ function RouterShell() {
       }
     }
     if (normalizedPath === '/insights') {
-      return <InsightsPage onNavigate={navigate} />;
+      return <InsightsPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath.startsWith('/insights/')) {
       const slug = normalizedPath.replace('/insights/', '').replace(/\/$/, '');
@@ -189,7 +189,7 @@ function RouterShell() {
       return <TeamPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath === '/contact') {
-      return <ContactPage onNavigate={navigate} />;
+      return <ContactPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath === '/privacy-policy') {
       return <LegalPage mode="privacy" onNavigate={navigate} />;
