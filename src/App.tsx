@@ -175,7 +175,7 @@ function RouterShell() {
       }
     }
     if (normalizedPath === '/insights') {
-      return <InsightsPage onNavigate={navigate} />;
+      return <InsightsPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath.startsWith('/insights/')) {
       const slug = normalizedPath.replace('/insights/', '').replace(/\/$/, '');
