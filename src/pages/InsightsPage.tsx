@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowUpRight, Search } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Search } from 'lucide-react';
 import { OptimizedImage } from '../components/OptimizedImage';
 import { Reveal } from '../components/ScrollReveal';
 import { SearchGroundedBrief } from '../components/SearchGroundedBrief';
@@ -12,6 +12,7 @@ import type { ArticleCategory } from '../types/cms';
 
 interface InsightsPageProps {
   onNavigate: (path: string) => void;
+  onOpenInquiry: () => void;
 }
 
 const ARTICLE_CATEGORIES: ArticleCategory[] = [
@@ -22,7 +23,7 @@ const ARTICLE_CATEGORIES: ArticleCategory[] = [
   'Educational Content',
 ];
 
-export function InsightsPage({ onNavigate }: InsightsPageProps) {
+export function InsightsPage({ onNavigate, onOpenInquiry }: InsightsPageProps) {
   const { articles } = useCms();
   const { t, localizeArticle, localizeArticleCategory } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
@@ -122,6 +123,14 @@ export function InsightsPage({ onNavigate }: InsightsPageProps) {
             <p className="hero-slide-left-delay-2 text-sm sm:text-lg text-[#2A1214] leading-relaxed max-w-xl">
               {t.insights.heroSubtitle}
             </p>
+            <button
+              type="button"
+              onClick={onOpenInquiry}
+              className="hero-slide-left-delay-2 mt-6 inline-flex items-center gap-2 px-6 py-3 text-sm font-bold bg-[#ED1B24] hover:bg-[#B81118] text-white rounded-md transition-all duration-300 hover:-translate-y-0.5"
+            >
+              <span>{t.home.talkToTeamCta}</span>
+              <ArrowRight className="w-4 h-4" aria-hidden="true" />
+            </button>
           </div>
         </div>
       </section>
