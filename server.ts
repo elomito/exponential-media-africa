@@ -138,7 +138,7 @@ async function initAdminServices() {
           FieldValue,
         };
       } catch (error) {
-        logEvent('error', 'admin.init_failed', describeError(error));
+        logEvent('error', 'admin.init_failed', { ...describeError(error) });
         adminInitFailedAt = Date.now();
         adminServicesPromise = null;
         return null;
