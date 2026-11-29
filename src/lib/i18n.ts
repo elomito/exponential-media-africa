@@ -512,7 +512,7 @@ export const EN_STRINGS: UiStrings = {
     heading: 'Trusted by leading brands.',
     subtitle:
       'Organisations featured across our campaign portfolio spanning Kenya, Uganda, Rwanda, DRC, Zambia, and regional initiatives.',
-    verifiedClientsLabel: 'verified clients',
+    verifiedClientsLabel: 'featured brands',
     prevAria: 'Shift client track backward',
     nextAria: 'Shift client track forward',
   },
@@ -1019,7 +1019,7 @@ export const SW_STRINGS: UiStrings = {
     heading: 'Tunaaminiwa na chapa zinazoongoza.',
     subtitle:
       'Mashirika yaliyopo katika jalada letu la kampeni kote Kenya, Uganda, Rwanda, DRC, Zambia na ukanda mzima.',
-    verifiedClientsLabel: 'wateja waliothibitishwa',
+    verifiedClientsLabel: 'chapa zilizoangaziwa',
     prevAria: 'Sogeza orodha nyuma',
     nextAria: 'Sogeza orodha mbele',
   },
