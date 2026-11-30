@@ -68,6 +68,31 @@ export function isInquiryEmailFallbackEnabled(
   return env.INQUIRY_EMAIL_FALLBACK?.trim().toLowerCase() === 'true';
 }
 
+export function isNonCommittingCredentialError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { code?: unknown; message?: unknown };
+  const code = err.code;
+  if (
+    code === 7 ||
+    code === '7' ||
+    code === 'permission-denied' ||
+    code === 'PERMISSION_DENIED' ||
+    code === 16 ||
+    code === '16' ||
+    code === 'unauthenticated' ||
+    code === 'UNAUTHENTICATED'
+  ) {
+    return true;
+  }
+  const message = typeof err.message === 'string' ? err.message : '';
+  return (
+    message.includes('PERMISSION_DENIED') ||
+    message.includes('UNAUTHENTICATED') ||
+    message.includes('Could not load the default credentials') ||
+    message.includes('Unable to detect a Project Id')
+  );
+}
+
 function createProposedReference(): string {
   const suffix = Array.from(
     crypto.randomBytes(12),
@@ -91,6 +116,16 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
 
   return async (req, res) => {
     const env = deps.env ?? process.env;
+    const rawHoneypot =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>).websiteHoneypot
+        : undefined;
+    if (typeof rawHoneypot === 'string' && rawHoneypot.length > 0) {
+      return res.status(400).json({
+        error: 'Submission could not be accepted. Please check the form and try again.',
+      });
+    }
+
     const parsed = inquiryPayloadSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -99,11 +134,6 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
     }
 
     const data = parsed.data;
-    if (data.websiteHoneypot && data.websiteHoneypot.length > 0) {
-      return res.status(400).json({
-        error: 'Submission could not be accepted. Please check the form and try again.',
-      });
-    }
 
     const idempotencyKey = idempotencyHeaderSchema.safeParse(req.get('Idempotency-Key'));
     if (!idempotencyKey.success) {
@@ -224,8 +254,10 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
 
     const idempotencyRef = store.db.collection('_inquiry_idempotency').doc(idempotencyId);
 
+    let transactionAttemptedCommit = false;
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
+        transactionAttemptedCommit = false;
         const proposedReference = createProposedReference();
         const inquiryRef = store.db.collection('inquiries').doc();
         const referenceRef = store.db.collection('_inquiry_references').doc(proposedReference);
@@ -254,6 +286,9 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
           const reference = await transaction.get(referenceRef);
           if (reference.exists) return { kind: 'collision' as const };
 
+          // Once writes are queued, a subsequent failure may happen during or after commit,
+          // so email-only fallback must never run for this transaction.
+          transactionAttemptedCommit = true;
           const createdAt = store.FieldValue.serverTimestamp();
           transaction.create(inquiryRef, {
             ...sanitizedPayload,
@@ -283,25 +318,24 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
         }
         if (result.kind === 'saved') {
           if (!result.duplicate) {
-            void sendEmail(
-              {
-                referenceCode: result.referenceCode,
-                ...sanitizedPayload,
-              },
-              { disabled: emulatorMode, env }
-            )
-              .then((emailResult) => {
-                if (!emailResult.sent && !emailResult.skipped) {
-                  logError(
-                    `[inquiries] Email notification failed for ${result.referenceCode} (status=${emailResult.status ?? 'network'}, code=${emailResult.errorName ?? 'unknown'})`
-                  );
-                }
-              })
-              .catch(() => {
+            try {
+              const emailResult = await sendEmail(
+                {
+                  referenceCode: result.referenceCode,
+                  ...sanitizedPayload,
+                },
+                { disabled: emulatorMode, env }
+              );
+              if (!emailResult.sent && !emailResult.skipped) {
                 logError(
-                  `[inquiries] Email notification failed unexpectedly for ${result.referenceCode}`
+                  `[inquiries] Email notification failed for ${result.referenceCode} (status=${emailResult.status ?? 'network'}, code=${emailResult.errorName ?? 'unknown'})`
                 );
-              });
+              }
+            } catch {
+              logError(
+                `[inquiries] Email notification failed unexpectedly for ${result.referenceCode}`
+              );
+            }
           }
           return res
             .status(result.duplicate ? 200 : 201)
@@ -311,8 +345,12 @@ export function createInquiryRouteHandler(deps: InquiryRouteDeps): RequestHandle
       return res.status(503).json({
         error: `We could not confirm that your inquiry was recorded. Your entries remain in this form; contact ${VERIFIED_CONTACT.email} or ${VERIFIED_CONTACT.primaryPhone}.`,
       });
-    } catch {
-      if (allowEmailFallback) {
+    } catch (err) {
+      if (
+        allowEmailFallback &&
+        !transactionAttemptedCommit &&
+        isNonCommittingCredentialError(err)
+      ) {
         return deliverViaEmailFallback();
       }
       return res.status(503).json({

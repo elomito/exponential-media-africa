@@ -25,6 +25,20 @@ test('sanitizePlainText strips HTML tags multi-pass, bidi/control chars, and tri
   assert.equal(sanitizePlainText('<<script>script>alert(1)</</script>script>'), 'alert(1)');
   assert.equal(sanitizePlainText('<b>Bold</b>\n\tCopy\u202E'), 'Bold  Copy');
   assert.equal(sanitizePlainText('   Plain text   '), 'Plain text');
+  assert.equal(sanitizePlainText('Safe text <img src=x onerror=alert(1)'), 'Safe text');
+});
+
+test('sanitizePlainText and sanitizeMultilineText preserve comparison characters such as Budget <5000 KES', () => {
+  assert.equal(sanitizePlainText('Budget <5000 KES'), 'Budget <5000 KES');
+  assert.equal(
+    sanitizePlainText('Budget < 5000 KES and reach > 1000 leads'),
+    'Budget < 5000 KES and reach > 1000 leads'
+  );
+  assert.equal(sanitizePlainText('<b>Budget <5000 KES</b>'), 'Budget <5000 KES');
+  assert.equal(
+    sanitizeMultilineText('Line 1: Budget <5000 KES\nLine 2: <script>x</script>ROI >3x'),
+    'Line 1: Budget <5000 KES\nLine 2: xROI >3x'
+  );
 });
 
 test('sanitizeMultilineText preserves paragraph breaks while stripping tags and bidi characters', () => {

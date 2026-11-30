@@ -10,7 +10,11 @@ import {
   type InquiryRouteDeps,
   type InquiryStore,
 } from './inquiry-route.ts';
-import type { InquiryEmailPayload, InquiryEmailResult } from './inquiry-email.ts';
+import {
+  buildInquiryEmailContent,
+  sendInquiryNotificationEmail,
+  type InquiryEmailPayload,
+} from './inquiry-email.ts';
 import { jsonBodySecurityGuard, malformedJsonErrorHandler } from './server-security.ts';
 
 const validPayload = (overrides: Record<string, unknown> = {}) => ({
@@ -160,29 +164,67 @@ test('isInquiryEmailFallbackEnabled is off by default and always disabled in pro
   );
 });
 
-test('POST /api/inquiries saves inquiry, replies 201 without awaiting email, and does not send a second email on duplicate submission', async () => {
+test('POST /api/inquiries rejects a populated honeypot with the intended handler before persisting or emailing', async () => {
   const { store, collections } = createMemoryInquiryStore();
   const sentEmails: InquiryEmailPayload[] = [];
-  let resolveEmail: ((value: InquiryEmailResult) => void) | null = null;
 
   await withRouteServer(
     {
       getInquiryStore: async () => store,
       sendEmail: async (payload) => {
         sentEmails.push(payload);
-        return new Promise<InquiryEmailResult>((resolve) => {
-          resolveEmail = resolve;
-        });
+        return { sent: true, id: 'unexpected' };
       },
       emulatorMode: false,
       isProduction: false,
-      env: { RESEND_API_KEY: 're_test_key' },
+      env: { RESEND_API_KEY: 're_test_key', INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa' },
+      logError: () => {},
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/inquiries`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(validPayload({ websiteHoneypot: 'https://spam.example' })),
+      });
+      const body = (await res.json()) as { error?: string };
+
+      assert.equal(res.status, 400);
+      assert.equal(
+        body.error,
+        'Submission could not be accepted. Please check the form and try again.'
+      );
+      assert.equal(collections.get('inquiries')?.size ?? 0, 0);
+      assert.equal(sentEmails.length, 0);
+    }
+  );
+});
+
+test('POST /api/inquiries saves inquiry, awaits email delivery before replying 201, and does not send a second email on duplicate submission', async () => {
+  const { store, collections } = createMemoryInquiryStore();
+  const sentEmails: InquiryEmailPayload[] = [];
+  let emailCompleted = false;
+
+  await withRouteServer(
+    {
+      getInquiryStore: async () => store,
+      sendEmail: async (payload) => {
+        sentEmails.push(payload);
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        emailCompleted = true;
+        return { sent: true, id: 'email_awaited_1' };
+      },
+      emulatorMode: false,
+      isProduction: false,
+      env: { RESEND_API_KEY: 're_test_key', INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa' },
       logError: () => {},
     },
     async (baseUrl) => {
       const idempotencyKey = crypto.randomUUID();
 
-      // First submission: must return 201 immediately even while email promise is still pending.
+      // First submission: must await email delivery before returning 201.
       const firstRes = await fetch(`${baseUrl}/api/inquiries`, {
         method: 'POST',
         headers: {
@@ -194,16 +236,13 @@ test('POST /api/inquiries saves inquiry, replies 201 without awaiting email, and
       const firstBody = (await firstRes.json()) as { success?: boolean; referenceCode?: string };
 
       assert.equal(firstRes.status, 201);
+      assert.equal(emailCompleted, true, 'email delivery must complete before 201 response finishes');
       assert.equal(firstBody.success, true);
       assert.match(firstBody.referenceCode || '', /^EMA-\d{4}-[A-Z0-9]{12}$/);
       assert.equal(collections.get('inquiries')?.size, 1);
       assert.equal(sentEmails.length, 1);
       assert.equal(sentEmails[0].referenceCode, firstBody.referenceCode);
       assert.equal(sentEmails[0].businessEmail, 'achieng.otieno@example.co.ke');
-
-      // Complete background email promise now that HTTP response already returned.
-      assert.ok(resolveEmail, 'background email promise should still be pending after 201 response');
-      (resolveEmail as (value: InquiryEmailResult) => void)({ sent: true, id: 'email_bg_1' });
 
       // Duplicate submission with same Idempotency-Key and payload: 200, same reference, NO second email.
       const dupRes = await fetch(`${baseUrl}/api/inquiries`, {
@@ -232,6 +271,38 @@ test('POST /api/inquiries saves inquiry, replies 201 without awaiting email, and
       });
       assert.equal(conflictRes.status, 409);
       assert.equal(sentEmails.length, 1);
+    }
+  );
+});
+
+test('POST /api/inquiries logs email failure but still returns 201 after inquiry persistence', async () => {
+  const { store, collections } = createMemoryInquiryStore();
+  const errorLogs: string[] = [];
+
+  await withRouteServer(
+    {
+      getInquiryStore: async () => store,
+      sendEmail: async () => ({ sent: false, status: 502, errorName: 'provider_error' }),
+      emulatorMode: false,
+      isProduction: false,
+      env: { RESEND_API_KEY: 're_test_key', INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa' },
+      logError: (msg) => errorLogs.push(msg),
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/inquiries`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(validPayload()),
+      });
+      const body = (await res.json()) as { success?: boolean; referenceCode?: string };
+      assert.equal(res.status, 201);
+      assert.equal(body.success, true);
+      assert.equal(collections.get('inquiries')?.size, 1);
+      assert.equal(errorLogs.length, 1);
+      assert.match(errorLogs[0], /status=502/);
     }
   );
 });
@@ -378,6 +449,161 @@ test('POST /api/inquiries never enables email fallback in production even if INQ
       });
       assert.equal(res.status, 503);
       assert.equal(sentEmails.length, 0);
+    }
+  );
+});
+
+test('POST /api/inquiries does not run fallback when Firestore fails after writes are queued (ambiguous commit) or on transient errors', async () => {
+  const sentEmails: InquiryEmailPayload[] = [];
+
+  // Case 1: Transaction reads succeed and writes are queued, then commit fails ambiguously (e.g. DEADLINE_EXCEEDED).
+  const ambiguousCommitStore: InquiryStore = {
+    db: {
+      collection() {
+        return { doc: (id?: string) => ({ id: id || 'doc-1' }) };
+      },
+      async runTransaction(fn) {
+        await fn({
+          async get() {
+            return { exists: false, data: () => undefined };
+          },
+          create() {},
+          set() {},
+        });
+        const err = new Error('4 DEADLINE_EXCEEDED: Deadline exceeded after commit sent');
+        (err as Error & { code?: number }).code = 4;
+        throw err;
+      },
+    },
+    FieldValue: { serverTimestamp: () => ({ toMillis: () => Date.now() }) },
+  };
+
+  // Case 2: Transient non-credential error (14 UNAVAILABLE) before commit.
+  const transientErrorStore: InquiryStore = {
+    db: {
+      collection() {
+        return { doc: (id?: string) => ({ id: id || 'doc-1' }) };
+      },
+      async runTransaction() {
+        const err = new Error('14 UNAVAILABLE: Temporary backend outage');
+        (err as Error & { code?: number }).code = 14;
+        throw err;
+      },
+    },
+    FieldValue: { serverTimestamp: () => ({ toMillis: () => Date.now() }) },
+  };
+
+  for (const store of [ambiguousCommitStore, transientErrorStore]) {
+    await withRouteServer(
+      {
+        getInquiryStore: async () => store,
+        sendEmail: async (payload) => {
+          sentEmails.push(payload);
+          return { sent: true, id: 'must-not-send' };
+        },
+        emulatorMode: false,
+        isProduction: false,
+        env: {
+          RESEND_API_KEY: 're_test_key',
+          INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa',
+          INQUIRY_EMAIL_FALLBACK: 'true',
+        },
+        logError: () => {},
+      },
+      async (baseUrl) => {
+        const res = await fetch(`${baseUrl}/api/inquiries`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Idempotency-Key': crypto.randomUUID(),
+          },
+          body: JSON.stringify(validPayload()),
+        });
+        assert.equal(res.status, 503);
+        assert.equal(sentEmails.length, 0);
+      }
+    );
+  }
+});
+
+test('POST /api/inquiries preserves descriptions containing comparison characters such as Budget <5000 KES', async () => {
+  const { store, collections } = createMemoryInquiryStore();
+  const sentEmails: InquiryEmailPayload[] = [];
+  const description = 'Budget <5000 KES and target >1000 leads in Q2.';
+
+  await withRouteServer(
+    {
+      getInquiryStore: async () => store,
+      sendEmail: async (payload) => {
+        sentEmails.push(payload);
+        return { sent: true, id: 'email_cmp_1' };
+      },
+      emulatorMode: false,
+      isProduction: false,
+      env: { RESEND_API_KEY: 're_test_key', INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa' },
+      logError: () => {},
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/inquiries`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(validPayload({ projectDescription: description })),
+      });
+      const body = (await res.json()) as { success?: boolean; referenceCode?: string };
+      assert.equal(res.status, 201);
+      assert.equal(body.success, true);
+
+      const saved = Array.from(collections.get('inquiries')?.values() ?? [])[0];
+      assert.equal(saved?.projectDescription, description);
+      assert.equal(sentEmails.length, 1);
+      assert.equal(sentEmails[0].projectDescription, description);
+
+      const rendered = buildInquiryEmailContent(sentEmails[0]);
+      assert.equal(rendered.text.includes('Budget <5000 KES'), true);
+      assert.equal(rendered.html.includes('Budget &lt;5000 KES'), true);
+    }
+  );
+});
+
+test('POST /api/inquiries persists inquiry and skips email with warning when INQUIRY_TO_EMAIL is missing', async () => {
+  const { store, collections } = createMemoryInquiryStore();
+  const warnings: string[] = [];
+  let fetchCalled = false;
+
+  await withRouteServer(
+    {
+      getInquiryStore: async () => store,
+      sendEmail: (payload, opts) =>
+        sendInquiryNotificationEmail(payload, {
+          ...opts,
+          logWarn: (msg) => warnings.push(msg),
+          fetchImpl: (async () => {
+            fetchCalled = true;
+            return new Response(JSON.stringify({ id: 'unexpected' }), { status: 200 });
+          }) as typeof fetch,
+        }),
+      emulatorMode: false,
+      isProduction: false,
+      env: { RESEND_API_KEY: 're_test_key' },
+      logError: () => {},
+    },
+    async (baseUrl) => {
+      const res = await fetch(`${baseUrl}/api/inquiries`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': crypto.randomUUID(),
+        },
+        body: JSON.stringify(validPayload()),
+      });
+      assert.equal(res.status, 201);
+      assert.equal(collections.get('inquiries')?.size, 1);
+      assert.equal(fetchCalled, false);
+      assert.equal(warnings.length, 1);
+      assert.match(warnings[0], /INQUIRY_TO_EMAIL/);
     }
   );
 });

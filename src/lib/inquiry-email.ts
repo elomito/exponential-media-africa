@@ -1,6 +1,5 @@
 import { EMAIL_PATTERN, sanitizePlainText } from './validation.ts';
 
-export const DEFAULT_INQUIRY_RECIPIENT = 'xtra8477@gmail.com';
 export const DEFAULT_INQUIRY_FROM = 'Exponential Marketing Agency <onboarding@resend.dev>';
 const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
 const DEFAULT_TIMEOUT_MS = 8_000;
@@ -31,6 +30,7 @@ export interface SendInquiryEmailOptions {
   env?: NodeJS.ProcessEnv;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
+  logWarn?: (message: string) => void;
 }
 
 export function escapeHtml(value: string): string {
@@ -165,22 +165,20 @@ export async function sendInquiryNotificationEmail(
   }
 
   const env = options.env ?? process.env;
-  const isProduction = env.NODE_ENV === 'production';
+  const logWarn = options.logWarn ?? ((message: string) => console.warn(message));
   const apiKey = env.RESEND_API_KEY?.trim();
   if (!apiKey) {
     return { sent: false, skipped: true };
   }
 
   const configuredTo = env.INQUIRY_TO_EMAIL?.trim() || '';
-  const toEmail = isValidEmailAddress(configuredTo)
-    ? sanitizePlainText(configuredTo).toLowerCase()
-    : isProduction
-      ? ''
-      : DEFAULT_INQUIRY_RECIPIENT;
-
-  if (!toEmail) {
+  if (!isValidEmailAddress(configuredTo)) {
+    logWarn(
+      '[inquiries] Email notification skipped: INQUIRY_TO_EMAIL is not configured with a valid recipient address.'
+    );
     return { sent: false, skipped: true };
   }
+  const toEmail = sanitizePlainText(configuredTo).toLowerCase();
 
   const fromHeader = normalizeFromHeader(env.INQUIRY_FROM_EMAIL || '');
 

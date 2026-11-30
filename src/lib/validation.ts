@@ -20,12 +20,12 @@ const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
 function stripHtmlTagsMultiPass(input: string): string {
   let prev = input;
-  let next = prev.replace(/<[^<>]*>/g, '');
+  let next = prev.replace(/<(?:[A-Za-z]|\/|!|\?)[^<>]*>/g, '');
   while (next !== prev) {
     prev = next;
-    next = prev.replace(/<[^<>]*>/g, '');
+    next = prev.replace(/<(?:[A-Za-z]|\/|!|\?)[^<>]*>/g, '');
   }
-  return next.replace(/<[^<>]*$/g, '');
+  return next.replace(/<(?:[A-Za-z]|\/|!|\?)[^<>]*$/g, '');
 }
 
 export function sanitizePlainText(input: string): string {
