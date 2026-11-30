@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Request, RequestHandler } from 'express';
+import { describeError, logEvent } from '../lib/log.ts';
+import { createReadinessGate } from '../lib/runtime-readiness.ts';
 import {
   AuthorizationError,
   resolveVerifiedPrincipal,
@@ -72,14 +74,33 @@ export function assertEmulatorIsolation(): void {
 
 type AuthenticatedRequest = Request & { verifiedPrincipal: VerifiedPrincipal };
 
-let adminServicesPromise: Promise<{
+type AdminServices = {
   auth: import('firebase-admin/auth').Auth;
   db: import('firebase-admin/firestore').Firestore;
   FieldValue: typeof import('firebase-admin/firestore').FieldValue;
-} | null> | null = null;
+};
 
-export async function getAdminServices() {
+let adminServicesPromise: Promise<AdminServices | null> | null = null;
+let adminCredential: { getAccessToken(): Promise<unknown> } | null = null;
+
+const ADMIN_INIT_RETRY_MS = 15_000;
+let adminInitFailedAt = 0;
+
+const credentialReadiness = createReadinessGate({
+  probe: async () => {
+    if (!adminCredential) throw new Error('Admin credential is not initialized.');
+    await adminCredential.getAccessToken();
+  },
+  onTransition: (ready, detail) =>
+    logEvent(ready ? 'info' : 'error', ready ? 'credentials.ready' : 'credentials.unavailable', detail),
+});
+
+async function initAdminServices(): Promise<AdminServices | null> {
   if (!adminServicesPromise) {
+    if (adminInitFailedAt && Date.now() - adminInitFailedAt < ADMIN_INIT_RETRY_MS) {
+      return null;
+    }
+
     adminServicesPromise = (async () => {
       try {
         const [{ applicationDefault, getApps, initializeApp }, { getAuth }, { FieldValue, getFirestore }] =
@@ -88,6 +109,7 @@ export async function getAdminServices() {
             import('firebase-admin/auth'),
             import('firebase-admin/firestore'),
           ]);
+
         const app =
           getApps()[0] ||
           initializeApp(
@@ -95,18 +117,43 @@ export async function getAdminServices() {
               ? { projectId: firebaseProjectId }
               : { credential: applicationDefault(), projectId: firebaseProjectId }
           );
+
+        adminCredential = app.options.credential ?? null;
+        adminInitFailedAt = 0;
+
         return {
           auth: getAuth(app),
           db: getFirestore(app, firestoreDatabaseId),
           FieldValue,
         };
-      } catch {
+      } catch (error) {
+        logEvent('error', 'admin.init_failed', { ...describeError(error) });
+        adminInitFailedAt = Date.now();
         adminServicesPromise = null;
         return null;
       }
     })();
   }
+
   return adminServicesPromise;
+}
+
+/** Readiness check used by /api/ready and the startup warm-up. */
+export async function isFirebaseReady(): Promise<boolean> {
+  if (emulatorMode) return true;
+  const services = await initAdminServices();
+  if (!services) return credentialReadiness.isReady();
+  return credentialReadiness.isReady();
+}
+
+export async function getAdminServices(): Promise<AdminServices | null> {
+  const services = await initAdminServices();
+  if (!services) {
+    if (!emulatorMode) await credentialReadiness.isReady();
+    return null;
+  }
+  if (!emulatorMode && !(await credentialReadiness.isReady())) return null;
+  return services;
 }
 
 export async function resolvePrincipal(req: Request): Promise<VerifiedPrincipal> {
