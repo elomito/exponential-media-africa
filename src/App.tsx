@@ -190,7 +190,7 @@ function RouterShell() {
       return <TeamPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath === '/contact') {
-      return <ContactPage onNavigate={navigate} />;
+      return <ContactPage onNavigate={navigate} onOpenInquiry={() => openInquiry()} />;
     }
     if (normalizedPath === '/privacy-policy') {
       return <LegalPage mode="privacy" onNavigate={navigate} />;
