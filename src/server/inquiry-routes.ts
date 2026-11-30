@@ -5,6 +5,7 @@ import { VERIFIED_CONTACT } from '../data/seedData.ts';
 import { createRateLimiter } from '../lib/server-security.ts';
 import { projectInquirySchema, sanitizeInquiryInput } from '../lib/validation.ts';
 import { getInquiryStore } from './firebase-admin.ts';
+import { logEvent } from '../lib/log.ts';
 
 const INQUIRY_IDEMPOTENCY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const inquiryPayloadSchema = projectInquirySchema.strict();
@@ -19,6 +20,9 @@ export function createInquiryRouter(): express.Router {
     async (req, res) => {
       const parsed = inquiryPayloadSchema.safeParse(req.body);
       if (!parsed.success) {
+        if (parsed.error.issues.some((issue) => issue.path[0] === 'websiteHoneypot')) {
+          logEvent('warn', 'inquiry_honeypot_rejected', {});
+        }
         return res.status(400).json({
           error: parsed.error.issues[0]?.message || 'Invalid inquiry submission.',
         });
@@ -26,6 +30,7 @@ export function createInquiryRouter(): express.Router {
 
       const data = parsed.data;
       if (data.websiteHoneypot && data.websiteHoneypot.length > 0) {
+        logEvent('warn', 'inquiry_honeypot_rejected', {});
         return res.status(400).json({
           error: 'Submission could not be accepted. Please check the form and try again.',
         });
