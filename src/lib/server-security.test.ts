@@ -253,13 +253,18 @@ test('supports multiple comma-separated allowed origins', () => {
   assert.equal(result.nextCalled, true);
 });
 
-test('allows a matching request host', () => {
+test('rejects a same-host origin that uses the wrong protocol', () => {
   const result = runGuard({
-    origin: 'https://api.example.com',
+    origin: 'http://api.example.com',
     host: 'api.example.com',
+    appUrl: 'https://api.example.com',
   });
 
-  assert.equal(result.nextCalled, true);
+  assert.equal(result.nextCalled, false);
+  assert.equal(result.statusCode, 403);
+  assert.deepEqual(result.body, {
+    error: 'Cross-origin request rejected.',
+  });
 });
 
 test('allows localhost only outside production', () => {
@@ -381,6 +386,20 @@ test('handles an approved inquiry POST preflight request', () => {
   );
   assert.equal(result.headers['access-control-max-age'], '600');
   assert.equal(result.headers.vary, 'Origin');
+});
+
+test('rejects a same-host CORS origin that uses the wrong protocol', () => {
+  const result = runCors({
+    origin: 'http://api.example.com',
+    host: 'api.example.com',
+    appUrl: 'https://api.example.com',
+  });
+
+  assert.equal(result.nextCalled, false);
+  assert.equal(result.statusCode, 403);
+  assert.deepEqual(result.body, {
+    error: 'Cross-origin request rejected.',
+  });
 });
 
 test('rejects an unapproved origin in the CORS middleware', () => {

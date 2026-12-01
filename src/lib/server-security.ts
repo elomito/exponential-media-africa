@@ -86,8 +86,6 @@ export function createApiCorsMiddleware(isProduction: boolean): RequestHandler {
     }
 
     const normalizedOrigin = parsedOrigin.origin.toLowerCase();
-    const originHost = parsedOrigin.host.toLowerCase();
-    const requestHost = (req.get('host') || '').toLowerCase();
 
     const configuredOrigins = [
       process.env.APP_URL,
@@ -112,14 +110,11 @@ export function createApiCorsMiddleware(isProduction: boolean): RequestHandler {
       }
     });
 
-    const isSameHost = Boolean(requestHost && originHost === requestHost);
-
     const allowLocalDevOrigin =
       !isProduction &&
-      (originHost.startsWith('localhost:') || originHost.startsWith('127.0.0.1:'));
+      (parsedOrigin.hostname.toLowerCase() === 'localhost' || parsedOrigin.hostname === '127.0.0.1');
 
     if (
-      !isSameHost &&
       !configuredOrigins.includes(normalizedOrigin) &&
       !allowLocalDevOrigin
     ) {
@@ -179,8 +174,6 @@ export function createSameOriginApiGuard(isProduction: boolean): RequestHandler 
       }
 
       const normalizedOrigin = parsedOrigin.origin.toLowerCase();
-      const originHost = parsedOrigin.host.toLowerCase();
-      const reqHost = (req.get('host') || '').toLowerCase();
 
       const configuredOrigins = [
         process.env.APP_URL,
@@ -207,10 +200,9 @@ export function createSameOriginApiGuard(isProduction: boolean): RequestHandler 
 
       const allowLocalDevOrigin =
         !isProduction &&
-        (originHost.startsWith('localhost:') || originHost.startsWith('127.0.0.1:'));
+        (parsedOrigin.hostname.toLowerCase() === 'localhost' || parsedOrigin.hostname === '127.0.0.1');
 
       if (
-        (reqHost && originHost === reqHost) ||
         configuredOrigins.includes(normalizedOrigin) ||
         allowLocalDevOrigin
       ) {
