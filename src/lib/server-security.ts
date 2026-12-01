@@ -1,3 +1,4 @@
+
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import { HOSTNAME_PATTERN, hasUnsafeJsonPayload } from './validation.ts';
 
@@ -58,38 +59,164 @@ export function createRateLimiter(windowMs: number, maxRequests: number): Reques
   };
 }
 
+export function createApiCorsMiddleware(isProduction: boolean): RequestHandler {
+  const allowedMethods = ['GET', 'POST'];
+  const allowedHeaders = ['content-type', 'idempotency-key'];
+
+  return (req: Request, res: Response, next: NextFunction) => {
+    const origin = req.headers.origin;
+
+    // Non-browser requests do not require CORS.
+    if (!origin) return next();
+
+    let parsedOrigin: URL;
+
+    try {
+      parsedOrigin = new URL(origin);
+    } catch {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+
+    if (
+      (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') ||
+      parsedOrigin.username ||
+      parsedOrigin.password
+    ) {
+      return res.status(403).json({ error: 'Invalid request origin.' });
+    }
+
+    const normalizedOrigin = parsedOrigin.origin.toLowerCase();
+    const originHost = parsedOrigin.host.toLowerCase();
+    const requestHost = (req.get('host') || '').toLowerCase();
+
+    const configuredOrigins = [
+      process.env.APP_URL,
+      ...(process.env.ALLOWED_ORIGINS || '').split(','),
+    ].flatMap((value) => {
+      if (!value?.trim()) return [];
+
+      try {
+        const parsed = new URL(value.trim());
+
+        if (
+          (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+          parsed.username ||
+          parsed.password
+        ) {
+          return [];
+        }
+
+        return [parsed.origin.toLowerCase()];
+      } catch {
+        return [];
+      }
+    });
+
+    const isSameHost = Boolean(requestHost && originHost === requestHost);
+
+    const allowLocalDevOrigin =
+      !isProduction &&
+      (originHost.startsWith('localhost:') || originHost.startsWith('127.0.0.1:'));
+
+    if (
+      !isSameHost &&
+      !configuredOrigins.includes(normalizedOrigin) &&
+      !allowLocalDevOrigin
+    ) {
+      return res.status(403).json({ error: 'Cross-origin request rejected.' });
+    }
+
+    res.setHeader('Access-Control-Allow-Origin', parsedOrigin.origin);
+    res.vary('Origin');
+
+    if (req.method === 'OPTIONS') {
+      const requestedMethod = req.get('Access-Control-Request-Method')?.toUpperCase();
+
+      const requestedHeaders = (req.get('Access-Control-Request-Headers') || '')
+        .split(',')
+        .map((header) => header.trim().toLowerCase())
+        .filter(Boolean);
+
+      if (
+        (requestedMethod && !allowedMethods.includes(requestedMethod)) ||
+        requestedHeaders.some((header) => !allowedHeaders.includes(header))
+      ) {
+        return res.status(403).end();
+      }
+
+      res.setHeader('Access-Control-Allow-Methods', allowedMethods.join(', '));
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Idempotency-Key');
+      res.setHeader('Access-Control-Max-Age', '600');
+
+      return res.status(204).end();
+    }
+
+    return next();
+  };
+}
+
 export function createSameOriginApiGuard(isProduction: boolean): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
     if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
       return next();
     }
+
     const origin = req.headers.origin;
+
     if (!origin) {
       return next();
     }
+
     try {
       const parsedOrigin = new URL(origin);
+
+      if (
+        (parsedOrigin.protocol !== 'https:' && parsedOrigin.protocol !== 'http:') ||
+        parsedOrigin.username ||
+        parsedOrigin.password
+      ) {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+
+      const normalizedOrigin = parsedOrigin.origin.toLowerCase();
       const originHost = parsedOrigin.host.toLowerCase();
       const reqHost = (req.get('host') || '').toLowerCase();
-      let appHost = '';
-      if (process.env.APP_URL) {
+
+      const configuredOrigins = [
+        process.env.APP_URL,
+        ...(process.env.ALLOWED_ORIGINS || '').split(','),
+      ].flatMap((value) => {
+        if (!value?.trim()) return [];
+
         try {
-          appHost = new URL(process.env.APP_URL).host.toLowerCase();
+          const parsed = new URL(value.trim());
+
+          if (
+            (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+            parsed.username ||
+            parsed.password
+          ) {
+            return [];
+          }
+
+          return [parsed.origin.toLowerCase()];
         } catch {
-          appHost = '';
+          return [];
         }
-      }
+      });
+
       const allowLocalDevOrigin =
         !isProduction &&
         (originHost.startsWith('localhost:') || originHost.startsWith('127.0.0.1:'));
 
       if (
         (reqHost && originHost === reqHost) ||
-        (appHost && originHost === appHost) ||
+        configuredOrigins.includes(normalizedOrigin) ||
         allowLocalDevOrigin
       ) {
         return next();
       }
+
       return res.status(403).json({ error: 'Cross-origin request rejected.' });
     } catch {
       return res.status(403).json({ error: 'Invalid request origin.' });
@@ -99,8 +226,11 @@ export function createSameOriginApiGuard(isProduction: boolean): RequestHandler 
 
 export function jsonBodySecurityGuard(req: Request, res: Response, next: NextFunction) {
   if (req.body && typeof req.body === 'object' && hasUnsafeJsonPayload(req.body)) {
-    return res.status(400).json({ error: 'Request payload contains disallowed fields or nesting.' });
+    return res.status(400).json({
+      error: 'Request payload contains disallowed fields or nesting.',
+    });
   }
+
   return next();
 }
 
@@ -118,8 +248,10 @@ export function malformedJsonErrorHandler(
     if (req.path.startsWith('/api')) {
       return res.status(400).json({ error: 'Invalid JSON request payload.' });
     }
+
     return res.status(400).send('Bad Request');
   }
+
   if (
     err &&
     typeof err === 'object' &&
@@ -129,24 +261,31 @@ export function malformedJsonErrorHandler(
     if (req.path.startsWith('/api')) {
       return res.status(413).json({ error: 'Request payload is too large.' });
     }
+
     return res.status(413).send('Payload Too Large');
   }
+
   return next(err);
 }
 
 export function createSecurityHeadersMiddleware(isProduction: boolean): RequestHandler {
   return (_req: Request, res: Response, next: NextFunction) => {
     const emulatorOrigins =
-      process.env.VITE_FIREBASE_USE_EMULATORS === 'true' || process.env.FIREBASE_AUTH_EMULATOR_HOST
+      process.env.VITE_FIREBASE_USE_EMULATORS === 'true' ||
+      process.env.FIREBASE_AUTH_EMULATOR_HOST
         ? ' http://127.0.0.1:9099 http://localhost:9099 http://127.0.0.1:8080 http://localhost:8080 ws://127.0.0.1:8080 ws://localhost:8080'
         : '';
+
     const scriptPolicy = isProduction
       ? "'self' 'sha256-tihRjB5J0ZbdbE9QUjVBiIZU8I9EC1BLRmX6XeC1B0E=' https://apis.google.com https://www.gstatic.com https://www.google.com/recaptcha/ https://maps.googleapis.com https://maps.gstatic.com"
       : "'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://www.google.com/recaptcha/ https://maps.googleapis.com https://maps.gstatic.com";
+
     const devConnectOrigins = isProduction ? '' : ' ws://127.0.0.1:* ws://localhost:*';
+
     const emulatorFrameOrigins = emulatorOrigins
       ? ' http://127.0.0.1:9099 http://localhost:9099'
       : '';
+
     const cspDirectives = [
       "default-src 'self'",
       `script-src ${scriptPolicy}`,
@@ -169,9 +308,11 @@ export function createSecurityHeadersMiddleware(isProduction: boolean): RequestH
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+
     if (isProduction) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
+
     res.removeHeader('X-Powered-By');
     next();
   };
@@ -179,18 +320,23 @@ export function createSecurityHeadersMiddleware(isProduction: boolean): RequestH
 
 export function resolveSafeBaseUrl(req: Request): string {
   const configuredAppUrl = process.env.APP_URL?.trim();
+
   if (configuredAppUrl) {
     try {
       const parsed = new URL(configuredAppUrl);
+
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
         return parsed.origin;
       }
     } catch {
+      // Fall back to the validated request host.
     }
   }
+
   const rawHost = (req.get('host') || '').trim();
   const safeHost = HOSTNAME_PATTERN.test(rawHost) ? rawHost : 'exponentialmedia.africa';
   const safeProto = req.protocol === 'https' ? 'https' : 'http';
+
   return `${safeProto}://${safeHost}`;
 }
 

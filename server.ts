@@ -1,3 +1,4 @@
+
 import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import { createFatalErrorHandler, installFatalErrorHandlers } from './src/lib/pr
 import { executeResearchBrief } from './src/lib/research-service.ts';
 import { isKnownAppRoute, isStaticAssetRequest } from './src/lib/routing.ts';
 import {
+  createApiCorsMiddleware,
   createRateLimiter,
   createSameOriginApiGuard,
   createSecurityHeadersMiddleware,
@@ -32,10 +34,16 @@ const PORT = Number(process.env.PORT || 3000);
 
 async function startServer() {
   const app = express();
+
   app.set('trust proxy', process.env.TRUST_PROXY_HOPS === '1' ? 1 : false);
   app.disable('x-powered-by');
+
   app.use(createSecurityHeadersMiddleware(isProduction));
+
+  // CORS must handle browser preflight before the origin guard.
+  app.use('/api', createApiCorsMiddleware(isProduction));
   app.use('/api', createSameOriginApiGuard(isProduction));
+
   app.use(express.json({ limit: '16kb' }));
   app.use('/api', jsonBodySecurityGuard);
   app.use(malformedJsonErrorHandler);
@@ -49,6 +57,7 @@ async function startServer() {
   app.get('/api/ready', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const ready = await isFirebaseReady();
+
     return res.status(ready ? 200 : 503).json({
       status: ready ? 'ready' : 'unavailable',
     });
@@ -70,6 +79,7 @@ async function startServer() {
   app.get('/api/maps/config', createRateLimiter(5 * 60 * 1000, 60), (_req, res) => {
     const apiKey =
       process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY || '';
+
     res.setHeader('Cache-Control', 'no-store');
     res.json({ apiKey });
   });
@@ -96,14 +106,17 @@ async function startServer() {
       res.setHeader('Cache-Control', 'public, max-age=3600');
       next();
     });
+
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
+
     app.use(vite.middlewares);
   } else {
     const validSpaRoutes = new Set([...ALL_PUBLIC_ROUTES, '/team', '/admin']);
     const distPath = path.resolve(__dirname, 'dist');
+
     app.use(
       express.static(distPath, {
         maxAge: '7d',
@@ -114,22 +127,30 @@ async function startServer() {
         },
       })
     );
+
     app.get('*', (req, res) => {
       if (isStaticAssetRequest(req.path)) {
         return res.status(404).end();
       }
+
       if (!isKnownAppRoute(req.path, validSpaRoutes)) {
         return res.status(404).sendFile(path.join(distPath, 'index.html'));
       }
+
       return res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`Exponential Marketing Agency server listening on port ${PORT}`);
+
     // Check credentials at startup, not only after a visitor makes a Firebase-backed request.
-    if (!process.env.FIREBASE_EMULATOR_MODE && !process.env.FIREBASE_AUTH_EMULATOR_HOST &&
-        !process.env.FIRESTORE_EMULATOR_HOST && process.env.VITE_FIREBASE_USE_EMULATORS !== 'true') {
+    if (
+      !process.env.FIREBASE_EMULATOR_MODE &&
+      !process.env.FIREBASE_AUTH_EMULATOR_HOST &&
+      !process.env.FIRESTORE_EMULATOR_HOST &&
+      process.env.VITE_FIREBASE_USE_EMULATORS !== 'true'
+    ) {
       void isFirebaseReady();
     }
   });
@@ -143,7 +164,7 @@ async function startServer() {
       },
       log: logEvent,
       exit: (code) => process.exit(code),
-    }),
+    })
   );
 }
 
