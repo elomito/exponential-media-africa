@@ -1,6 +1,6 @@
-import { EMAIL_PATTERN, sanitizePlainText } from './validation.ts';
+import { EMAIL_PATTERN, sanitizeMultilineText, sanitizePlainText } from './validation.ts';
+import { logEvent } from './log.ts';
 
-export const DEFAULT_INQUIRY_FROM = 'Exponential Marketing Agency <onboarding@resend.dev>';
 const RESEND_EMAILS_ENDPOINT = 'https://api.resend.com/emails';
 const DEFAULT_TIMEOUT_MS = 8_000;
 
@@ -47,20 +47,20 @@ function isValidEmailAddress(value: string): boolean {
   return cleaned.length > 0 && cleaned.length <= 160 && EMAIL_PATTERN.test(cleaned) && !/[?#&\s\\]/.test(cleaned);
 }
 
-function normalizeFromHeader(value: string): string {
+function normalizeFromHeader(value: string): string | null {
   const raw = String(value ?? '')
     .replace(/[\r\n\t\u0000-\u001F\u007F-\u009F]/g, '')
     .trim();
-  if (!raw || raw.length > 200) return DEFAULT_INQUIRY_FROM;
+  if (!raw || raw.length > 200) return null;
   if (isValidEmailAddress(raw)) {
     return sanitizePlainText(raw).toLowerCase();
   }
   const angleMatch = /^([^<>]{1,100})<([^<>\s]+)>$/.exec(raw);
-  if (!angleMatch) return DEFAULT_INQUIRY_FROM;
+  if (!angleMatch) return null;
   const displayName = sanitizePlainText(angleMatch[1]);
   const address = sanitizePlainText(angleMatch[2]).toLowerCase();
   if (!displayName || !isValidEmailAddress(address)) {
-    return DEFAULT_INQUIRY_FROM;
+    return null;
   }
   return `${displayName} <${address}>`;
 }
@@ -81,7 +81,7 @@ export function buildInquiryEmailContent(inquiry: InquiryEmailPayload): {
     .filter(Boolean);
   const estimatedBudget = sanitizePlainText(inquiry.estimatedBudget);
   const projectTimeline = sanitizePlainText(inquiry.projectTimeline);
-  const projectDescription = sanitizePlainText(inquiry.projectDescription);
+  const projectDescription = sanitizeMultilineText(inquiry.projectDescription);
 
   const subject = `New Project Inquiry (${referenceCode}) — ${companyName || fullName}`;
 
@@ -165,9 +165,13 @@ export async function sendInquiryNotificationEmail(
   }
 
   const env = options.env ?? process.env;
-  const logWarn = options.logWarn ?? ((message: string) => console.warn(message));
+  const logWarn =
+    options.logWarn ??
+    ((message: string) =>
+      logEvent('warn', 'inquiry_email_configuration_warning', { message }));
   const apiKey = env.RESEND_API_KEY?.trim();
   if (!apiKey) {
+    logWarn('[inquiries] Email notification skipped: RESEND_API_KEY is not configured.');
     return { sent: false, skipped: true };
   }
 
@@ -181,6 +185,12 @@ export async function sendInquiryNotificationEmail(
   const toEmail = sanitizePlainText(configuredTo).toLowerCase();
 
   const fromHeader = normalizeFromHeader(env.INQUIRY_FROM_EMAIL || '');
+  if (!fromHeader) {
+    logWarn(
+      '[inquiries] Email notification skipped: INQUIRY_FROM_EMAIL is missing or invalid.'
+    );
+    return { sent: false, skipped: true };
+  }
 
   const { subject, text, html } = buildInquiryEmailContent(inquiry);
   const replyTo = isValidEmailAddress(inquiry.businessEmail)

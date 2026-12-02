@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildInquiryEmailContent,
-  DEFAULT_INQUIRY_FROM,
   escapeHtml,
   sendInquiryNotificationEmail,
   type InquiryEmailPayload,
@@ -126,6 +125,7 @@ test('sendInquiryNotificationEmail posts to Resend targeting the configured INQU
     env: {
       RESEND_API_KEY: 're_test_key',
       INQUIRY_TO_EMAIL: 'Info@ExponentialMedia.Africa',
+      INQUIRY_FROM_EMAIL: 'Exponential Marketing Agency <inquiries@exponentialmedia.africa>',
     },
     fetchImpl: mockFetch,
   });
@@ -133,7 +133,7 @@ test('sendInquiryNotificationEmail posts to Resend targeting the configured INQU
   assert.deepEqual(result, { sent: true, id: 'email_12345' });
   assert.equal(capturedUrl, 'https://api.resend.com/emails');
   assert.equal(capturedHeaders.Authorization, 'Bearer re_test_key');
-  assert.equal(capturedBody.from, DEFAULT_INQUIRY_FROM);
+  assert.equal(capturedBody.from, 'Exponential Marketing Agency <inquiries@exponentialmedia.africa>');
   assert.deepEqual(capturedBody.to, ['info@exponentialmedia.africa']);
   assert.equal(capturedBody.reply_to, 'achieng.otieno@example.co.ke');
 });
@@ -160,4 +160,33 @@ test('sendInquiryNotificationEmail honors valid sender overrides and handles API
   assert.deepEqual(result, { sent: false, status: 403, errorName: 'validation_error' });
   assert.deepEqual(capturedBody.to, ['leads@exponentialmedia.africa']);
   assert.equal(capturedBody.from, 'Exponential Agency <inquiries@exponentialmedia.africa>');
+});
+
+test('sendInquiryNotificationEmail skips when INQUIRY_FROM_EMAIL is missing or invalid', async () => {
+  let called = false;
+  const warnings: string[] = [];
+  const mockFetch = (async () => {
+    called = true;
+    return new Response(JSON.stringify({ id: 'should-not-send' }), { status: 200 });
+  }) as typeof fetch;
+
+  for (const sender of ['', 'not-an-email', 'Agency <invalid>']) {
+    const result = await sendInquiryNotificationEmail(sampleInquiry, {
+      env: {
+        RESEND_API_KEY: 're_test_key',
+        INQUIRY_TO_EMAIL: 'leads@exponentialmedia.africa',
+        INQUIRY_FROM_EMAIL: sender,
+      },
+      fetchImpl: mockFetch,
+      logWarn: (message) => warnings.push(message),
+    });
+
+    assert.deepEqual(result, { sent: false, skipped: true });
+  }
+
+  assert.equal(called, false);
+  assert.equal(warnings.length, 3);
+  for (const warning of warnings) {
+    assert.match(warning, /INQUIRY_FROM_EMAIL/);
+  }
 });
